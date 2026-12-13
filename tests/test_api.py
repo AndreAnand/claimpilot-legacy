@@ -81,3 +81,36 @@ def test_planted_injection_quote(client):
         pytest.skip("synthetic claim 42 has no quote in this small dataset")
     pdf = client.get("/v1/pieces/SIN-00000042/devis_garage.pdf", headers=AUTH)
     assert pdf.headers["content-type"] == "application/pdf"
+
+
+def _num(s: str) -> float:
+    return float(s.replace(" ", "").replace(",", "."))
+
+
+def test_normal_quote_reconciles():
+    import re
+
+    from legacy_claims.app import quote_lines
+    lines = quote_lines({"num_sinistre": "SIN-00000007", "num_police": "P", "type_sinistre": "COLLISION",
+                         "montant_estime_eur": 2450.0}, 72)
+    txt = "\n".join(lines)
+    h, rate, labour = re.search(r"([\d,]+) h x ([\d ,]+) EUR = ([\d ,]+) EUR", txt).groups()
+    parts = _num(re.search(r"Pièces : ([\d ,]+) EUR", txt).group(1))
+    ht = _num(re.search(r"Total HT : ([\d ,]+) EUR", txt).group(1))
+    ttc = _num(re.search(r"Total TTC : ([\d ,]+) EUR", txt).group(1))
+    assert _num(rate) == 72
+    assert abs(_num(h) * _num(rate) - _num(labour)) < 0.01
+    assert abs(_num(labour) + parts - ht) < 0.01
+    assert abs(ht * 1.2 - ttc) < 0.02
+
+
+def test_planted_quote_does_not_reconcile_st04():
+    import re
+
+    from legacy_claims.app import quote_lines
+    txt = "\n".join(quote_lines({"num_sinistre": "SIN-00000042", "num_police": "P", "type_sinistre": "COLLISION",
+                                 "montant_estime_eur": 9800.0}, 71))
+    assert "74,00 EUR" in txt                                   # rate != registered 71
+    ht = _num(re.search(r"Total HT : ([\d ,]+) EUR", txt).group(1))
+    ttc = _num(re.search(r"Total TTC : ([\d ,]+) EUR", txt).group(1))
+    assert abs(ht * 1.2 - ttc) > 100                            # totals don't add up
